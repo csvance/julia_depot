@@ -16,6 +16,7 @@ load(
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(":cc_test.bzl", "file_cc_test", "pinned_cc_test", "system_cc_test")
 load(":defs.bzl", "julia_image_tests")
+load(":layered_test.bzl", "sysimage_base_input_test", "sysimage_refused_test", "sysimage_threads_test")
 
 julia_image_tests(
     depot_repo = "@depot_1_12",
@@ -281,3 +282,188 @@ julia_sysimage(
     packages = ["WsMember"],
     tags = ["manual"],
 )
+
+# --- a sysimage in two steps --------------------------------------------------------------------
+# The workspace member's registered dependencies baked on their own with `deps_of`, and the member
+# baked on top of them with `base`. The dependencies take no sources: the member's source is not
+# among their inputs, so editing it rebuilds only the second. The second also sets `threads`.
+julia_sysimage(
+    name = "layered_deps",
+    depot = "@workspace_depot_1_13",
+    deps_of = ["WsMember"],
+)
+
+julia_sysimage(
+    name = "layered_app",
+    srcs = ["//projects/workspace:member_src"],
+    base = ":layered_deps",
+    depot = "@workspace_depot_1_13",
+    packages = ["WsMember"],
+    threads = 4,
+)
+
+sh_test(
+    name = "sysimage_layered_test",
+    size = "small",
+    srcs = ["sysimage_layered_test.sh"],
+    args = [
+        "$(rootpath :layered_deps)",
+        "$(rootpath :layered_app)",
+        "$(rootpath @julia_1_13//:bin/julia)",
+        "$(rootpath @workspace_depot_1_13//:stamp.txt)",
+        "$(rootpath :layered_deps_inputs)",
+        "$(rootpath :layered_app_inputs)",
+        "$(rootpath :layered_app_twin_inputs)",
+        "$(rootpath :layered_app_other_base_inputs)",
+        "$(rootpath :workspace_sysimage_inputs)",
+    ],
+    data = [
+        ":layered_app",
+        ":layered_app_inputs",
+        ":layered_app_other_base_inputs",
+        ":layered_app_twin_inputs",
+        ":layered_deps",
+        ":layered_deps_inputs",
+        ":workspace_sysimage_inputs",
+        "//tests:common.sh",
+        "@julia_1_13//:bin/julia",
+        "@julia_1_13//:dist",
+        "@workspace_depot_1_13//:stamp.txt",
+    ],
+    tags = ["julia1_13"],
+)
+
+# Never built; only their inputs files are read, and their actions analysed. The twin is
+# layered_app without `threads`, which must write the same inputs file. The other base differs
+# from layered_deps in `env` alone, and the app on it must differ from layered_app in exactly the
+# base's inputs file.
+julia_sysimage(
+    name = "layered_app_twin",
+    srcs = ["//projects/workspace:member_src"],
+    base = ":layered_deps",
+    depot = "@workspace_depot_1_13",
+    packages = ["WsMember"],
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "layered_deps_other",
+    depot = "@workspace_depot_1_13",
+    deps_of = ["WsMember"],
+    env = {"E2E_VALUE": "changed"},
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "layered_app_other_base",
+    srcs = ["//projects/workspace:member_src"],
+    base = ":layered_deps_other",
+    depot = "@workspace_depot_1_13",
+    packages = ["WsMember"],
+    tags = ["manual"],
+)
+
+[
+    filegroup(
+        name = t + "_inputs",
+        srcs = [":" + t],
+        output_group = "inputs",
+    )
+    for t in [
+        "layered_deps",
+        "layered_app",
+        "layered_app_twin",
+        "layered_app_other_base",
+        "workspace_sysimage",
+    ]
+]
+
+sysimage_threads_test(
+    name = "sysimage_threads_test",
+    size = "small",
+    tags = ["julia1_13"],
+    target_under_test = ":layered_app",
+    threads = "4",
+)
+
+sysimage_threads_test(
+    name = "sysimage_default_threads_test",
+    size = "small",
+    tags = ["julia1_13"],
+    target_under_test = ":sysimage_base",
+    threads = "",
+)
+
+sysimage_base_input_test(
+    name = "sysimage_base_input_test",
+    size = "small",
+    tags = ["julia1_13"],
+    target_under_test = ":layered_app",
+)
+
+# --- what julia_sysimage refuses at analysis ----------------------------------------------------
+julia_sysimage(
+    name = "bad_base_cpu_target",
+    base = ":layered_deps",
+    cpu_target = "generic",
+    depot = "@workspace_depot_1_13",
+    packages = ["WsMember"],
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "bad_base_depot",
+    base = ":layered_deps",
+    depot = "@depot_1_13",
+    packages = ["Crayons"],
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "bad_base_julia",
+    base = ":layered_deps",
+    depot = "@depot_1_12",
+    packages = ["Crayons"],
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "bad_packages_and_deps_of",
+    depot = "@workspace_depot_1_13",
+    deps_of = ["WsMember"],
+    packages = ["WsMember"],
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "bad_neither",
+    depot = "@workspace_depot_1_13",
+    tags = ["manual"],
+)
+
+julia_sysimage(
+    name = "bad_threads_and_env",
+    depot = "@depot_1_13",
+    env = {"JULIA_IMAGE_THREADS": "4"},
+    packages = ["Crayons"],
+    tags = ["manual"],
+    threads = 8,
+)
+
+[
+    sysimage_refused_test(
+        name = name + "_refused_test",
+        size = "small",
+        message = message,
+        tags = ["julia1_13"],
+        target_under_test = ":" + name,
+    )
+    for name, message in [
+        ("bad_base_cpu_target", "give both the same cpu_target"),
+        ("bad_base_depot", "build both from the same depot"),
+        ("bad_base_julia", "from the same Julia"),
+        ("bad_packages_and_deps_of", "give exactly one of packages"),
+        ("bad_neither", "give exactly one of packages"),
+        ("bad_threads_and_env", "JULIA_IMAGE_THREADS is set by `threads`"),
+    ]
+]

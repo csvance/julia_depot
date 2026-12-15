@@ -207,12 +207,13 @@ is what the sysimage was built from, so each sysimage rule also writes an inputs
 It records everything the rule declares, and nothing that depends on the host:
 
 - `julia`: the version, platform and sha256 of the tarball the distribution was fetched from
-- `config`: the packages, the CPU target, `env` as written (before `{execroot}` expands),
-  the kind of compiler, and the layer's `path`
+- `config`: the packages (or `deps_of`), the CPU target, `env` as written (before
+  `{execroot}` expands), the kind of compiler, and the layer's `path`
 - `files`: the sha256 of each project file (`project/...`), each `data` file
   (`data/<label>`), the compiler (`cc/bin/cc` for a `julia.cc` repository, which records zig's
-  sha256 and the glibc target), the PackageCompiler environment for the Julia minor, and the
-  module's scripts that run the build
+  sha256 and the glibc target), the PackageCompiler environment for the Julia minor, the
+  module's scripts that run the build, and for a sysimage built on a `base`, the base's own
+  inputs file (`base/inputs.json`), so a sysimage on a different base never has the same file
 - `format`: the version of this layout
 
 The depot is not in it. The Manifest is, and the Manifest determines the depot (see

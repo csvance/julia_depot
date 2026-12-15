@@ -1,6 +1,8 @@
 # A workspace whose lock is kept apart from it, for julia.depot's `project` and `project_srcs`.
 # The root depends on its one member by path, as a workspace often does, and on Crayons and
-# Bzip2_jll from the registry; the JLL gives the image's depot layer an artifact to ship. Its Manifest lives in deploy/, as a production lock beside a development tree that
+# Bzip2_jll from the registry; the JLL gives the image's depot layer an artifact to ship. The
+# member depends on both too, so image/ can bake a path package's registered dependencies
+# (julia_sysimage's `deps_of`) apart from the path package itself. Its Manifest lives in deploy/, as a production lock beside a development tree that
 # resolves fresh, so there is deliberately no Manifest.toml here. To regenerate the lock, resolve
 # here under Julia 1.13.0 and move the Manifest.toml that writes to deploy/.
 [deps]

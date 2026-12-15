@@ -1,3 +1,7 @@
 name = "WsMember"
 uuid = "ecd3c1e9-d092-4545-96c3-aaf6af3cbc83"
 version = "0.1.0"
+
+[deps]
+Bzip2_jll = "6e34b625-4abd-537c-b88f-471c36dfa7a0"
+Crayons = "a8cc5b0e-0ffa-5ad4-8c14-923d3ee1735f"

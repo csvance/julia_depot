@@ -16,7 +16,16 @@
 #
 # Environment:
 #   JULIA_DEPOT_BIN                  the julia to use (falls back to PATH for hand runs)
-#   JULIA_DEPOT_SYSIMAGE_PACKAGES    required, space-separated package names to bake
+#   JULIA_DEPOT_SYSIMAGE_PACKAGES    space-separated package names to bake. This or
+#                                    JULIA_DEPOT_SYSIMAGE_DEPS_OF is required, not both.
+#   JULIA_DEPOT_SYSIMAGE_DEPS_OF     space-separated package names whose dependencies to bake
+#                                    instead: every package in their closure in the Manifest
+#                                    that is not a path package, not in the standard library,
+#                                    and does not depend on a path package. A name may be the
+#                                    project's own package. See deps_project below.
+#   JULIA_DEPOT_SYSIMAGE_BASE        a sysimage to build on instead of the running Julia's own,
+#                                    PackageCompiler's base_sysimage. It must come from the same
+#                                    Julia, Manifest and CPU targets; image.bzl checks that.
 #   JULIA_DEPOT_SYSIMAGE_CC          required, the C compiler that links the sysimage:
 #                                    - the path to a julia.cc repository's bin/cc, such as
 #                                      the module's own @julia_depot_cc//:bin/cc, which pins
@@ -50,7 +59,11 @@ set -euo pipefail
 PROJECT_DIR="$1"
 BUILD_PROJECT="$2"
 OUT="$3"
-: "${JULIA_DEPOT_SYSIMAGE_PACKAGES:?set JULIA_DEPOT_SYSIMAGE_PACKAGES to the space-separated packages to bake}"
+if { [ -n "${JULIA_DEPOT_SYSIMAGE_PACKAGES:-}" ] && [ -n "${JULIA_DEPOT_SYSIMAGE_DEPS_OF:-}" ]; } ||
+    { [ -z "${JULIA_DEPOT_SYSIMAGE_PACKAGES:-}" ] && [ -z "${JULIA_DEPOT_SYSIMAGE_DEPS_OF:-}" ]; }; then
+    echo "set one of JULIA_DEPOT_SYSIMAGE_PACKAGES, the packages to bake, and JULIA_DEPOT_SYSIMAGE_DEPS_OF, the packages whose dependencies to bake" >&2
+    exit 2
+fi
 
 # The compiler is chosen explicitly, never by falling back to the host's, which would be an
 # input no cache key covers.
@@ -131,12 +144,107 @@ if [ -n "$missing" ]; then
 fi
 
 OUT_ABS="$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")"
+BASE_ABS=""
+if [ -n "${JULIA_DEPOT_SYSIMAGE_BASE:-}" ]; then
+    [ -f "$JULIA_DEPOT_SYSIMAGE_BASE" ] || {
+        echo "JULIA_DEPOT_SYSIMAGE_BASE=$JULIA_DEPOT_SYSIMAGE_BASE is not a file" >&2
+        exit 2
+    }
+    BASE_ABS="$(cd "$(dirname "$JULIA_DEPOT_SYSIMAGE_BASE")" && pwd)/$(basename "$JULIA_DEPOT_SYSIMAGE_BASE")"
+fi
+DEPS_DIR="$(mktemp -d)"
+trap 'rm -rf "$DEPS_DIR" ${env_copy:+"$env_copy"}' EXIT
 
 "$JULIA" --startup-file=no --project="$BUILD_PROJECT" -e '
 using PackageCompiler
+import TOML
 
-project, out = ARGS[1], ARGS[2]
-packages = Symbol.(split(ENV["JULIA_DEPOT_SYSIMAGE_PACKAGES"]))
+project, out, base, deps_dir = ARGS[1], ARGS[2], ARGS[3], ARGS[4]
+
+# deps_project(project, roots, dir): a project in `dir` whose [deps] are the dependencies of
+# `roots` worth baking under the path packages, and the package names to bake.
+#
+# PackageCompiler bakes only packages the active project lists in [deps], and the closure of a
+# workspace member is mostly transitive. So the build gets a project of its own: [deps] lists
+# the closure, the Manifest is the one of the project with every entry the closure does not reach
+# left out, path packages included, and the preferences are those of the project. Every entry kept
+# is byte for byte the one the depot was instantiated from, so the same packages are baked.
+#
+# A root is the package of the project itself, whose dependencies are its [deps], or a Manifest entry,
+# whose dependencies its entry lists. The closure is walked through path packages too, so a
+# workspace member has its registered dependencies found. Kept are the packages that have a tree
+# hash, which leaves out path packages and the standard library, and that reach no path package,
+# since baking such a package would bake the path package with it.
+function deps_project(project, roots, dir)
+    proj = TOML.parsefile(joinpath(project, "Project.toml"))
+    manifest = TOML.parsefile(joinpath(project, "Manifest.toml"))
+    haskey(manifest, "deps") || error("deps_of needs a Manifest in format 2 or later, with a [deps] table")
+    entries = Dict{String, Any}()
+    for (name, es) in manifest["deps"]
+        length(es) == 1 || error("deps_of: the Manifest has $(length(es)) packages named $name, which a project cannot list")
+        entries[name] = only(es)
+    end
+    deps_of(e) = (d = get(e, "deps", String[]); d isa AbstractDict ? collect(keys(d)) : d)
+    is_path(name) = haskey(entries[name], "path")
+    is_registered(name) = !is_path(name) && haskey(entries[name], "git-tree-sha1")
+
+    reaches = Dict{String, Bool}()
+    function reaches_path(name)
+        haskey(reaches, name) && return reaches[name]
+        reaches[name] = false   # guards a cycle
+        return reaches[name] = is_path(name) || any(reaches_path, deps_of(entries[name]))
+    end
+
+    seen = Set{String}()
+    frontier = String[]
+    for root in roots
+        if get(proj, "name", nothing) == root
+            append!(frontier, keys(get(proj, "deps", Dict())))
+        elseif haskey(entries, root)
+            append!(frontier, deps_of(entries[root]))
+        else
+            error("deps_of: $root is neither the project nor a package in its Manifest")
+        end
+    end
+    while !isempty(frontier)
+        name = pop!(frontier)
+        name in seen && continue
+        haskey(entries, name) || error("deps_of: $name is a dependency but not in the Manifest")
+        push!(seen, name)
+        append!(frontier, deps_of(entries[name]))
+    end
+    registered = sort!([n for n in seen if is_registered(n)])
+    held_back = filter(reaches_path, registered)
+    bake = setdiff(registered, held_back)
+    isempty(held_back) || println(stderr, "deps_of: not baking $(join(held_back, ", ")), which depend on path packages")
+    isempty(bake) && error("deps_of: $(join(roots, ", ")) depend on no registered package that could be baked")
+    println(stderr, "deps_of: baking the $(length(bake)) registered dependencies of $(join(roots, ", "))")
+
+    keep = Set{String}()
+    stack = copy(bake)
+    while !isempty(stack)
+        name = pop!(stack)
+        name in keep && continue
+        push!(keep, name)
+        append!(stack, deps_of(entries[name]))
+    end
+    built = Dict{String, Any}(k => v for (k, v) in manifest if k ∉ ("deps", "project_hash"))
+    built["deps"] = Dict(n => [entries[n]] for n in keep)
+    open(io -> TOML.print(io, built; sorted = true), joinpath(dir, "Manifest.toml"), "w")
+    built_project = Dict{String, Any}("deps" => Dict(n => entries[n]["uuid"] for n in bake))
+    haskey(proj, "preferences") && (built_project["preferences"] = proj["preferences"])
+    open(io -> TOML.print(io, built_project; sorted = true), joinpath(dir, "Project.toml"), "w")
+    for prefs in ("LocalPreferences.toml", "JuliaLocalPreferences.toml")
+        isfile(joinpath(project, prefs)) && cp(joinpath(project, prefs), joinpath(dir, prefs))
+    end
+    return dir, Symbol.(bake)
+end
+
+if haskey(ENV, "JULIA_DEPOT_SYSIMAGE_DEPS_OF") && !isempty(ENV["JULIA_DEPOT_SYSIMAGE_DEPS_OF"])
+    project, packages = deps_project(project, split(ENV["JULIA_DEPOT_SYSIMAGE_DEPS_OF"]), deps_dir)
+else
+    packages = Symbol.(split(ENV["JULIA_DEPOT_SYSIMAGE_PACKAGES"]))
+end
 
 # The portable list for this architecture unless one is given; see the header.
 cpu_target = get(ENV, "JULIA_DEPOT_SYSIMAGE_CPU_TARGET", "")
@@ -146,12 +254,15 @@ if isempty(cpu_target)
                  error("no portable CPU target list for $(Sys.ARCH); set JULIA_DEPOT_SYSIMAGE_CPU_TARGET")
 end
 
-# Bake the named packages and, transitively, everything they depend on.
+# Bake the named packages and, transitively, everything they depend on, on top of the base
+# when there is one and of the sysimage of the running Julia otherwise (`nothing`, the default of
+# PackageCompiler).
 create_sysimage(
     packages;
     project = project,
     sysimage_path = out,
     incremental = true,
     cpu_target = cpu_target,
+    base_sysimage = isempty(base) ? nothing : base,
 )
-' "$PROJECT_DIR" "$OUT_ABS"
+' "$PROJECT_DIR" "$OUT_ABS" "$BASE_ABS" "$DEPS_DIR"

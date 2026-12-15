@@ -278,6 +278,36 @@ def _sysimage_resources(_os, _inputs_size):
     # has cores; a CI runner that started four ran out.
     return {"memory": 8192, "cpu": 2}
 
+# One resource set per value of julia_sysimage's `threads`. Bazel takes a resource set only as a
+# top-level function, so the attribute admits these values and no others.
+def _sysimage_resources_2(_os, _inputs_size):
+    return {"memory": 8192, "cpu": 2}
+
+def _sysimage_resources_4(_os, _inputs_size):
+    return {"memory": 8192, "cpu": 4}
+
+def _sysimage_resources_8(_os, _inputs_size):
+    return {"memory": 8192, "cpu": 8}
+
+def _sysimage_resources_16(_os, _inputs_size):
+    return {"memory": 8192, "cpu": 16}
+
+def _sysimage_resources_32(_os, _inputs_size):
+    return {"memory": 8192, "cpu": 32}
+
+def _sysimage_resources_64(_os, _inputs_size):
+    return {"memory": 8192, "cpu": 64}
+
+_SYSIMAGE_RESOURCES = {
+    0: _sysimage_resources,
+    2: _sysimage_resources_2,
+    4: _sysimage_resources_4,
+    8: _sysimage_resources_8,
+    16: _sysimage_resources_16,
+    32: _sysimage_resources_32,
+    64: _sysimage_resources_64,
+}
+
 def _layer_run(ctx, out, arguments, inputs, julia, env = {}, network = False, remote_cache = True, mnemonic = "JuliaLayer", message = None, resource_set = None):
     # No remote execution: the depot and sysimage layers read the depot a julia.depot fetch filled
     # on this host, and every layer reads the distribution through its real directory. Actions
@@ -410,15 +440,27 @@ def _sysimage_cc(ctx):
         return struct(env = files[0].path, files = files, kind = "file", identity = files)
     fail("cc: {} is neither a julia.cc repository, an executable target nor a single file".format(ctx.attr.cc.label))
 
-def _sysimage_inputs(ctx, out, cc):
-    """Writes the inputs file: what the sysimage is built from, the same bytes on any host."""
+def _sysimage_inputs(ctx, out, cc, base):
+    """Writes the inputs file: what the sysimage is built from, the same bytes on any host.
+
+    A sysimage built on a `base` records the base's own inputs file among its files, so two
+    builds on different bases never share an inputs file, however far down the chain they differ.
+    `deps_of` and `packages` are recorded only when set, and `threads` never is: it decides how the
+    build is split across threads, not what the sysimage holds. A sysimage that sets none of the
+    newer attributes writes the file it always did.
+    """
     config = {
         "cc": cc.kind,
         "cpu_target": _cpu_target(ctx),
-        "env": {k: ctx.attr.env[k] for k in sorted(ctx.attr.env)},
-        "packages": ctx.attr.packages,
     }
+    if ctx.attr.deps_of:
+        config["deps_of"] = ctx.attr.deps_of
+    config["env"] = {k: ctx.attr.env[k] for k in sorted(ctx.attr.env)}
+    if ctx.attr.packages:
+        config["packages"] = ctx.attr.packages
     keyed = [("project/" + rel, f) for rel, f in _stage_pairs(ctx)]
+    if base:
+        keyed.append(("base/inputs.json", base.inputs))
     keyed += [("data/" + str(f.owner), f) for f in ctx.files.data]
     if cc.kind == "julia.cc":
         keyed += [("cc/bin/cc", f) for f in cc.identity]
@@ -452,38 +494,82 @@ def _sysimage_inputs(ctx, out, cc):
         progress_message = "Writing the inputs of %{output}",
     )
 
-def _sysimage_run(ctx, out, cc):
+def _sysimage_base(ctx):
+    """The `base` sysimage's JuliaSysimageInfo, checked against this one, or None."""
+    if not ctx.attr.base:
+        return None
+    base = ctx.attr.base[JuliaSysimageInfo]
+    label = ctx.attr.base.label
+    cpu_target = _cpu_target(ctx)
+    if base.cpu_target != cpu_target:
+        fail("base: {} was compiled for the CPU targets \"{}\" but this sysimage is for \"{}\"; give both the same cpu_target".format(label, base.cpu_target, cpu_target))
+    depot = _depot(ctx)
+    if base.julia_dist.path != depot.julia_dist.path:
+        fail("base: {} was built by the Julia in {} but this sysimage's depot uses {}; a sysimage can only be built on one from the same Julia".format(label, base.julia_dist.owner.repo_name, depot.julia_dist.owner.repo_name))
+    if base.depot_stamp.path != depot.stamp.path:
+        fail("base: {} was built from the depot {} but this sysimage from {}; build both from the same depot, so they bake the same Manifest".format(label, base.depot_stamp.owner.repo_name, depot.stamp.owner.repo_name))
+    return base
+
+def _sysimage_run(ctx, out, cc, base):
     """Runs the sysimage build: image_layers.sh sysimage."""
     stage, files = _stage_args(ctx)
     depot = _depot(ctx)
-    if not ctx.attr.packages:
-        fail("packages: name at least one package to bake")
     env_args = []
     for k, v in ctx.attr.env.items():
         env_args += ["--env", "{}={}".format(k, ctx.expand_location(v, ctx.attr.data))]
+    env = {}
+    if ctx.attr.packages:
+        env["JULIA_DEPOT_SYSIMAGE_PACKAGES"] = " ".join(ctx.attr.packages)
+    env["JULIA_DEPOT_SYSIMAGE_CPU_TARGET"] = _cpu_target(ctx)
+    env["JULIA_DEPOT_SYSIMAGE_CC"] = cc.env
+    if ctx.attr.deps_of:
+        env["JULIA_DEPOT_SYSIMAGE_DEPS_OF"] = " ".join(ctx.attr.deps_of)
+    inputs = files + [depot.stamp] + cc.files + ctx.files.data
+    if base:
+        # An input, so the base's bytes are part of the action's key.
+        env["JULIA_DEPOT_SYSIMAGE_BASE"] = base.sysimage.path
+        inputs.append(base.sysimage)
+    if ctx.attr.threads:
+        # Julia's own variable for the threads that generate an image's code. Unset, Julia uses
+        # half the host's logical cores (or JULIA_CPU_THREADS), whatever Bazel reserved.
+        env["JULIA_IMAGE_THREADS"] = str(ctx.attr.threads)
+    host_cc = ctx.attr.system_cc or (base != None and base.host_cc)
     _layer_run(
         ctx,
         out,
         ["sysimage", depot.julia_bin.path, out.path, depot.stamp.path] + env_args + stage,
-        files + [depot.stamp] + cc.files + ctx.files.data,
+        inputs,
         depot.julia,
-        env = {
-            "JULIA_DEPOT_SYSIMAGE_PACKAGES": " ".join(ctx.attr.packages),
-            "JULIA_DEPOT_SYSIMAGE_CPU_TARGET": _cpu_target(ctx),
-            "JULIA_DEPOT_SYSIMAGE_CC": cc.env,
-        },
+        env = env,
         # Used only when the depot lacks PackageCompiler and sysimage.sh installs it.
         network = True,
-        # The host's compiler is not in the key, so its result must not be shared.
-        remote_cache = not ctx.attr.system_cc,
+        # The host's compiler is not in the key, so its result must not be shared, nor anything
+        # built on such a sysimage.
+        remote_cache = not host_cc,
         mnemonic = "JuliaSysimage",
         message = "Building Julia sysimage %{output}",
-        resource_set = _sysimage_resources,
+        resource_set = _SYSIMAGE_RESOURCES[ctx.attr.threads],
     )
 
 def _sysimage_attrs():
     return _tool_attrs() | _depot_attrs() | _cpu_attrs() | {
-        "packages": attr.string_list(mandatory = True, doc = "Packages to bake, with everything they depend on."),
+        "packages": attr.string_list(doc = "Packages to bake, with everything they depend on. Exactly one of `packages` and `deps_of` is required."),
+        "deps_of": attr.string_list(
+            doc = """Bake the dependencies of these packages instead of the packages: every package in their closure in the Manifest that is neither a path package (a `path` entry, such as a workspace member) nor in the standard library. The named packages are not baked, and neither is a registered package that depends on a path package, since baking it would bake the path package. A name may be the project's own package, whose dependencies are its Project.toml's `[deps]`. Exactly one of `packages` and `deps_of` is required.
+
+Meant as the `base` of a sysimage of the path packages, so that editing them rebuilds only that one. The build reads only the project's Project.toml, Manifest and preferences, so leave the path packages' sources out of `srcs` here; with them in, an edit rebuilds this sysimage too.""",
+        ),
+        "base": attr.label(
+            providers = [JuliaSysimageInfo],
+            doc = """Another julia_sysimage to build this one on, instead of Julia's own sysimage: PackageCompiler's `base_sysimage`. The base must be built from the same depot, and so the same Julia and Manifest, for the same `cpu_target`; anything else fails at analysis. The result is still one complete sysimage, which julia_sysimage_layer ships alone. The base is an input of the build, and its inputs file is recorded in this one's.
+
+What the base saves is loading and inferring its packages; Julia still generates machine code for the whole image, base included, so the saving depends on how much of the build is not code generation.""",
+        ),
+        "threads": attr.int(
+            default = 0,
+            values = [0, 2, 4, 8, 16, 32, 64],
+            doc = """Threads that generate the sysimage's machine code: JULIA_IMAGE_THREADS for the build, and as many CPUs reserved with Bazel's scheduler. 0, the default, sets neither: Julia then uses half the host's logical cores, while Bazel reserves 2. Not recorded in the inputs file, since it does not change what the sysimage holds.""",
+        ),
         "cpu_target": attr.string(doc = "The sysimage's CPU targets. Default: the portable list for the target platform's CPU, which costs build time and runs on any host of that architecture."),
         "data": attr.label_list(allow_files = True, doc = "Further inputs of the build outside the project, such as a file a package reads while it is compiled. Name them in `env` with $(execpath ...)."),
         "env": attr.string_dict(doc = "Variables for the build. $(execpath ...) and $(location ...) expand for `data`, and {execroot} to the absolute execution root, so `\"{execroot}/$(execpath //:config.toml)\"` is an absolute path to an input."),
@@ -511,25 +597,40 @@ written by its own action, so `--output_groups=inputs` builds it without the sys
 """
 
 JuliaSysimageInfo = provider(
-    doc = "A sysimage from julia_sysimage, for julia_sysimage_layer to ship without building it again.",
+    doc = "A sysimage from julia_sysimage, for julia_sysimage_layer to ship without building it again, and for another julia_sysimage to build on.",
     fields = {
         "sysimage": "File: the sysimage.",
         "inputs": "File: its inputs file.",
-        "host_cc": "bool: linked with the host's compiler (system_cc), so not to be cached remotely.",
+        "host_cc": "bool: linked with the host's compiler (system_cc), or built on a sysimage that was, so not to be cached remotely.",
         "cpu_target": "string: the CPU targets it was compiled for, the JULIA_CPU_TARGET an image starting Julia with it should set.",
+        "julia_dist": "File: the julia_dist.txt of the Julia that built it.",
+        "depot_stamp": "File: the stamp.txt of the depot it was built from, which identifies that depot.",
     },
 )
 
 def _julia_sysimage_impl(ctx):
+    if bool(ctx.attr.packages) == bool(ctx.attr.deps_of):
+        fail("give exactly one of packages, the packages to bake, and deps_of, the packages whose dependencies to bake")
+    if ctx.attr.threads and "JULIA_IMAGE_THREADS" in ctx.attr.env:
+        fail("env: JULIA_IMAGE_THREADS is set by `threads`; set one of them")
     out = ctx.actions.declare_file(ctx.label.name + ".so")
     inputs = ctx.actions.declare_file(ctx.label.name + ".inputs.json")
     cc = _sysimage_cc(ctx)
-    _sysimage_inputs(ctx, inputs, cc)
-    _sysimage_run(ctx, out, cc)
+    base = _sysimage_base(ctx)
+    _sysimage_inputs(ctx, inputs, cc, base)
+    _sysimage_run(ctx, out, cc, base)
+    depot = _depot(ctx)
     return [
         DefaultInfo(files = depset([out])),
         OutputGroupInfo(inputs = depset([inputs])),
-        JuliaSysimageInfo(sysimage = out, inputs = inputs, host_cc = ctx.attr.system_cc, cpu_target = _cpu_target(ctx)),
+        JuliaSysimageInfo(
+            sysimage = out,
+            inputs = inputs,
+            host_cc = ctx.attr.system_cc or (base != None and base.host_cc),
+            cpu_target = _cpu_target(ctx),
+            julia_dist = depot.julia_dist,
+            depot_stamp = depot.stamp,
+        ),
     ]
 
 julia_sysimage = rule(

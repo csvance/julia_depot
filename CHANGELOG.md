@@ -4,6 +4,28 @@ Each release has a section here, written before it is tagged. The section for a 
 becomes its GitHub release notes and the body of its Bazel Central Registry pull request;
 see `.github/workflows/release_notes.sh` and `bcr_notes.sh`.
 
+## Unreleased
+
+### New
+
+- `julia_sysimage` takes `base`, another `julia_sysimage` to build on instead of Julia's own
+  sysimage (PackageCompiler's `base_sysimage`). The base must come from the same depot, and so
+  the same Julia and Manifest, with the same `cpu_target`; the rule fails at analysis otherwise.
+  The base is an input of the build, and the inputs file records the base's own inputs file, so
+  sysimages on different bases never share one. The result is still one complete sysimage, which
+  `julia_sysimage_layer` ships as before.
+- `julia_sysimage` takes `deps_of` in place of `packages`: it bakes the registered dependencies
+  of the named packages and leaves out path packages, the standard library, and any package that
+  depends on a path package. With `base`, a project's own packages build on top of their
+  dependencies, so editing them does not rebuild the dependencies.
+- `julia_sysimage` takes `threads` (2, 4, 8, 16, 32 or 64): it sets `JULIA_IMAGE_THREADS` for
+  the build and reserves as many CPUs with Bazel. Unset, Julia still uses half the host's logical
+  cores while Bazel reserves 2, as before.
+- `JuliaSysimageInfo` has two more fields, `julia_dist` and `depot_stamp`.
+
+Every new attribute is optional, and a sysimage that sets none of them builds and writes its
+inputs file exactly as before.
+
 ## 0.2.2
 
 ### New
