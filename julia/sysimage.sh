@@ -172,7 +172,7 @@ project, out, base, deps_dir = ARGS[1], ARGS[2], ARGS[3], ARGS[4]
 #
 # A root is the package of the project itself, whose dependencies are its [deps], or a Manifest entry,
 # whose dependencies its entry lists. The closure is walked through path packages too, so a
-# workspace member has its registered dependencies found. Kept are the packages that have a tree
+# workspace member has its dependencies found. Kept are the packages that have a tree
 # hash, which leaves out path packages and the standard library, and that reach no path package,
 # since baking such a package would bake the path package with it.
 function deps_project(project, roots, dir)
@@ -218,7 +218,7 @@ function deps_project(project, roots, dir)
     bake = setdiff(registered, held_back)
     isempty(held_back) || println(stderr, "deps_of: not baking $(join(held_back, ", ")), which depend on path packages")
     isempty(bake) && error("deps_of: $(join(roots, ", ")) depend on no registered package that could be baked")
-    println(stderr, "deps_of: baking the $(length(bake)) registered dependencies of $(join(roots, ", "))")
+    println(stderr, "deps_of: baking the $(length(bake)) pinned dependencies of $(join(roots, ", "))")
 
     keep = Set{String}()
     stack = copy(bake)

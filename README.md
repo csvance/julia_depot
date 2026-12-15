@@ -57,7 +57,7 @@ use_repo(julia, "julia_dist", "my_depot")
    A sysimage is linked by a pinned C compiler, `@julia_depot_cc`, so the host's compiler and
    C library never reach it; see the [recipes](https://csvance.github.io/julia_depot/dev/recipes/).
    `threads = 16` on a `julia_sysimage` generates its code on 16 threads and reserves 16 CPUs
-   with Bazel. `deps_of` and `base` build it in two steps, the registered dependencies first
+   with Bazel. `deps_of` and `base` build it in two steps, the dependencies pinned by a tree hash (registry and git sources) first
    and the project's own packages on top, so an edit to those does not rebuild the dependencies;
    see [a sysimage in two steps](https://csvance.github.io/julia_depot/dev/recipes/#A-sysimage-in-two-steps).
 4. For an image, the rules in `julia/image.bzl` do the Julia-specific part: the distribution,

@@ -50,40 +50,158 @@ two sysimages were built from the same inputs; `--output_groups=inputs` builds i
 
 ### A sysimage in two steps
 
-A sysimage rebuilds whenever any file it bakes changes, and the project's own packages change
-far more often than its registered dependencies. `deps_of` bakes only the dependencies, and
-`base` builds the project's packages on top of them:
+A sysimage is rebuilt whenever one of its inputs changes. A project's own packages change far
+more often than the packages it depends on, but a single sysimage holds both, so every edit
+to the project rebuilds all of its dependencies too. Two sysimages split that work:
+
+- `deps_of` makes a sysimage of the dependencies alone, which rebuilds only when the
+  dependencies themselves change.
+- `base` builds the project's sysimage on top of it, so an edit to the project rebuilds only
+  the project's own packages.
+
+The second one is what you start Julia with. It is still one complete sysimage, holding
+everything the base holds plus the project's packages.
+
+#### An example project
+
+```
+my_app/
+├── MODULE.bazel           the julia.depot named my_depot, for this Manifest
+├── BUILD.bazel
+├── Project.toml           name = "MyApp"; [deps] HTTP, DataFrames, Geometry, Render
+├── Manifest.toml
+├── src/
+│   ├── MyApp.jl
+│   └── server.jl
+├── lib/
+│   ├── Geometry/          a path package: [sources] Geometry = {path = "lib/Geometry"}
+│   │   ├── Project.toml   [deps] StaticArrays
+│   │   ├── src/Geometry.jl
+│   │   └── test/runtests.jl
+│   └── Render/            a path package
+│       ├── Project.toml   [deps] Geometry, Colors, FastText
+│       └── src/Render.jl
+└── test/
+    └── runtests.jl
+```
+
+HTTP, DataFrames, StaticArrays and Colors come from a registry. FastText comes from a git
+source (`[sources] FastText = {url = "https://github.com/...", rev = "..."}`). The Manifest
+pins each of them, and everything they depend on, by a tree hash.
+
+#### Which sysimage bakes which package
+
+The rule sorts packages by their entries in the Manifest, not by where they came from:
+
+| Package | Comes from | Its Manifest entry has | Baked into |
+|:--- |:--- |:--- |:--- |
+| MyApp | the project itself | no entry: it is the project | the app sysimage |
+| Geometry, Render | `lib/` | `path` | the app sysimage |
+| HTTP, DataFrames, StaticArrays, Colors and their dependencies | a registry | `git-tree-sha1` | the base |
+| FastText and its dependencies | a git source | `git-tree-sha1` | the base |
+| LinearAlgebra, Dates and the rest of the standard library | Julia | neither | neither: Julia's own sysimage has them |
+
+`deps_of = ["MyApp"]` starts from MyApp's `[deps]` and follows every dependency through the
+Manifest, through Geometry and Render too, so their dependencies are found (StaticArrays
+through Geometry; Colors and FastText through Render). Everything pinned by a tree hash goes
+into the base; the path packages and MyApp do not.
+
+One exception keeps the base free of the project's code. A pinned package that depends on a
+path package cannot be baked without that path package, so it is left to the app sysimage, and
+the build log names it (`deps_of: not baking ..., which depend on path packages`). In this
+example, that would happen if FastText depended on Geometry.
+
+#### The BUILD file
 
 ```python
+load("@julia_depot//julia:image.bzl", "julia_sysimage")
+
+# The dependencies: no srcs.
 julia_sysimage(
     name = "app_deps",
     depot = "@my_depot",
     deps_of = ["MyApp"],
 )
 
+# The project, on top of them: srcs are the files of MyApp and of the path packages.
 julia_sysimage(
     name = "app_sysimage",
     depot = "@my_depot",
-    srcs = glob(["src/**"]),
+    srcs = glob([
+        "src/**",
+        "lib/*/Project.toml",
+        "lib/*/src/**",
+    ]),
     packages = ["MyApp"],
     base = ":app_deps",
 )
 ```
 
-`deps_of` bakes every package in the closure of the named packages in the Manifest except path
-packages (workspace members and other `path` entries), the standard library, and any registered
-package that depends on a path package. A name may be the project's own package, which is not in
-its Manifest; its dependencies are then its `[deps]`. The build reads only the project's
-`Project.toml`, Manifest and preferences, so give it no `srcs` of the path packages: with them,
-an edit to one rebuilds the dependencies too.
+#### What each build reads
+
+A build sees only its inputs, and an input that changes rebuilds it. Some inputs come with
+every sysimage; `srcs` and `base` are the ones you choose.
+
+| Input | `app_deps` | `app_sysimage` |
+|:--- |:--- |:--- |
+| `Project.toml` and `Manifest.toml`, from the depot | yes | yes |
+| Julia, the C compiler, `cpu_target`, the module's build scripts | yes | yes |
+| `src/**`: MyApp's code | | yes, from `srcs` |
+| `lib/*/Project.toml` and `lib/*/src/**`: the path packages | | yes, from `srcs` |
+| `app_deps.so` and its inputs file | | yes, from `base` |
+
+The two rows from `srcs` and the row from `base` are what the app sysimage reads beyond the
+base:
+
+- **`Project.toml` and `Manifest.toml` are never listed in `srcs`.** Every sysimage gets the
+  depot's copies, the files the depot was instantiated from, so the two builds always agree on
+  versions. A copy listed in `srcs` is skipped.
+- **`app_deps` has no `srcs` because it needs none.** It bakes only pinned packages, whose code
+  the depot holds by tree hash. The Manifest already records every package, path packages and
+  their dependencies included, so the closure is found without reading `lib/`. Giving it the
+  project's files would only add them to its key, and every edit would rebuild the
+  dependencies again.
+- **`app_sysimage` lists every file its own packages load.** A file left out of `srcs` is
+  missing from the build, and editing it does not rebuild the sysimage. Each path package's
+  `Project.toml` is needed to load it; when the `julia.depot` lists them in `project_srcs`, the
+  depot's copies stand in and those in `srcs` are skipped. Tests, documentation and other files
+  `using` never reads stay out, so editing them rebuilds nothing.
+- **`base` makes `app_deps` an input of `app_sysimage`.** A new dependencies sysimage rebuilds
+  the app sysimage too, and the app's inputs file records the base's, so two app sysimages on
+  different bases never share one.
+
+So the dependencies sysimage depends only on the manifests and the toolchain, and the app
+sysimage depends on those, the base, and the project's own source.
+
+#### What rebuilds what
+
+| You change | `app_deps` | `app_sysimage` |
+|:--- |:--- |:--- |
+| `src/server.jl` or `lib/Geometry/src/Geometry.jl` | cached | rebuilt |
+| `test/runtests.jl`, `lib/Geometry/test/`, a README | cached | cached |
+| the Manifest: a package added, removed or updated | rebuilt | rebuilt |
+| Julia, `cpu_target` or the C compiler | rebuilt | rebuilt |
+
+The first row is the common one, and the reason for two sysimages: an edit to the project
+leaves the dependencies cached.
+
+#### Files that change how a dependency compiles
+
+A `LocalPreferences.toml` beside the project can change how a dependency compiles. It is not one
+of the depot's files, so list it in the `srcs` of both sysimages:
+`srcs = ["LocalPreferences.toml"]` for `app_deps`, and added to the glob for `app_sysimage`.
+Preferences in the `[preferences]` table of `Project.toml` need nothing: the depot's
+`Project.toml` carries them. A file that a dependency reads while it compiles goes in `data`
+and `env` of the target that bakes that dependency, as for a single sysimage.
+
+#### What it saves
 
 The base must come from the same depot and have the same `cpu_target`; the rule fails at
-analysis otherwise. `app_sysimage.so` is still one complete sysimage, and its inputs file
-records the base's, so two sysimages on different bases never share one. Julia still generates
-machine code for the whole image, the base's packages included, so the base saves the time to
-precompile, load and infer those packages but not their code generation. On a project with
-about 160 registered dependencies and 16 path packages, that took a sysimage build after an
-edit to a path package from about 450 s to about 250 s.
+analysis otherwise. Julia still generates machine code for the whole image when it writes a
+sysimage, the base's packages included. What the base saves is precompiling, loading and
+inferring the dependencies again. On a project with about 160 dependencies and 16 path
+packages, a sysimage build after an edit to a path package went from about 450 s to about
+250 s.
 
 ### Threads
 
