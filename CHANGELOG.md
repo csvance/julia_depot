@@ -4,27 +4,34 @@ Each release has a section here, written before it is tagged. The section for a 
 becomes its GitHub release notes and the body of its Bazel Central Registry pull request;
 see `.github/workflows/release_notes.sh` and `bcr_notes.sh`.
 
-## Unreleased
+## 0.3.0
+
+A sysimage can be built in two steps, so that editing a project's own packages no longer
+rebuilds its dependencies.
 
 ### New
 
-- `julia_sysimage` takes `base`, another `julia_sysimage` to build on instead of Julia's own
-  sysimage (PackageCompiler's `base_sysimage`). The base must come from the same depot, and so
-  the same Julia and Manifest, with the same `cpu_target`; the rule fails at analysis otherwise.
-  The base is an input of the build, and the inputs file records the base's own inputs file, so
-  sysimages on different bases never share one. The result is still one complete sysimage, which
-  `julia_sysimage_layer` ships as before.
-- `julia_sysimage` takes `deps_of` in place of `packages`: it bakes the registered dependencies
-  of the named packages and leaves out path packages, the standard library, and any package that
-  depends on a path package. With `base`, a project's own packages build on top of their
-  dependencies, so editing them does not rebuild the dependencies.
-- `julia_sysimage` takes `threads` (2, 4, 8, 16, 32 or 64): it sets `JULIA_IMAGE_THREADS` for
-  the build and reserves as many CPUs with Bazel. Unset, Julia still uses half the host's logical
-  cores while Bazel reserves 2, as before.
-- `JuliaSysimageInfo` has two more fields, `julia_dist` and `depot_stamp`.
+- `julia_sysimage` takes `deps_of` in place of `packages`. It bakes the dependencies of the
+  named packages that are pinned by a tree hash, from a registry or a git source, and leaves
+  out path packages, the standard library and any package that depends on a path package.
+- `julia_sysimage` takes `base`, another `julia_sysimage` to build on (PackageCompiler's
+  `base_sysimage`). Analysis fails unless the base comes from the same depot and Julia and has
+  the same `cpu_target`. The inputs file records the base's inputs file as `base/inputs.json`.
+  The result is still one complete sysimage.
+- `julia_sysimage` takes `threads` (2, 4, 8, 16, 32 or 64). It sets `JULIA_IMAGE_THREADS` and
+  reserves that many CPUs with Bazel. Julia already uses half the logical cores by default
+  while Bazel reserves 2, so this is for sharing a host fairly more than for speed.
+- `JuliaSysimageInfo` has two new fields, `julia_dist` and `depot_stamp`.
 
-Every new attribute is optional, and a sysimage that sets none of them builds and writes its
-inputs file exactly as before.
+Used together, a `deps_of` sysimage whose `srcs` are only the project and manifest files
+becomes the `base` of the project's own sysimage. On a project of 16 path packages and 157
+dependencies, rebuilding the sysimage after a source edit went from 454 s to 253 s. Most of
+what remains is native code generation, which Julia repeats for the whole image, base included.
+
+### Changed
+
+- Existing sysimages rebuild once after the upgrade, since `sysimage.sh`, which changed, is one
+  of their inputs. Nothing else about them changes.
 
 ## 0.2.2
 
