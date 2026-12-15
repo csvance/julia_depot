@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Images — julia_depot</title>
-  <link rel="stylesheet" href="../assets/materialdocs.css?v=832455c3">
+  <link rel="stylesheet" href="../assets/materialdocs.css?v=7919f468">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
   <meta name="title" content="Images — julia_depot">
   <meta property="og:title" content="Images — julia_depot">
@@ -150,7 +150,7 @@ julia_precompile_test(
 </tbody>
 </table>
 </div>
-<p><code class="md-code-inline">julia_sysimage</code> builds the sysimage itself: <code class="md-code-inline">depot</code>, <code class="md-code-inline">srcs</code>, <code class="md-code-inline">packages</code>, <code class="md-code-inline">cpu_target</code>, <code class="md-code-inline">data</code>, <code class="md-code-inline">env</code> (<code class="md-code-inline">$(execpath)</code> and <code class="md-code-inline">{execroot}</code> expand), <code class="md-code-inline">cc</code> (<code class="md-code-inline">@julia_depot_cc</code>) and <code class="md-code-inline">system_cc</code>; see <a href="../recipes/#A-sysimage">Recipes</a>.</p>
+<p><code class="md-code-inline">julia_sysimage</code> builds the sysimage itself: <code class="md-code-inline">depot</code>, <code class="md-code-inline">srcs</code>, <code class="md-code-inline">packages</code> or <code class="md-code-inline">deps_of</code>, <code class="md-code-inline">base</code>, <code class="md-code-inline">cpu_target</code>, <code class="md-code-inline">data</code>, <code class="md-code-inline">env</code> (<code class="md-code-inline">$(execpath)</code> and <code class="md-code-inline">{execroot}</code> expand), <code class="md-code-inline">cc</code> (<code class="md-code-inline">@julia_depot_cc</code>), <code class="md-code-inline">system_cc</code> and <code class="md-code-inline">threads</code>; see <a href="../recipes/#A-sysimage">Recipes</a>. A sysimage built on a <code class="md-code-inline">base</code> is still one complete file, which <code class="md-code-inline">julia_sysimage_layer</code> ships alone.</p>
 <p>Both sysimage rules also write an inputs file, the sysimage&#39;s declared inputs by sha256, in the <code class="md-code-inline">inputs</code> output group; the layer ships it beside the sysimage. A sysimage is not reproducible, so this file is how a rebuild is checked against a release; see <a href="../contract/#The-inputs-file">the inputs file</a>.</p>
 <p><code class="md-code-inline">julia_image_env</code> writes <code class="md-code-inline">&lt;name&gt;.env</code> and provides <code class="md-code-inline">JuliaImageEnvInfo</code>. Its attributes are <code class="md-code-inline">julia_prefix</code>, <code class="md-code-inline">depot_prefix</code>, <code class="md-code-inline">extra_depots</code>, <code class="md-code-inline">project</code>, <code class="md-code-inline">load_path</code>, <code class="md-code-inline">cpu_target</code>, <code class="md-code-inline">offline</code> (default true), <code class="md-code-inline">path</code> (default true) and <code class="md-code-inline">env</code>. <code class="md-code-inline">julia_image_env_vars(...)</code> returns the same variables as a dict, for a BUILD file that merges them with its own.</p>
 <p><code class="md-code-inline">julia_precompile_test</code> is a test, with the compiled layer&#39;s attributes plus <code class="md-code-inline">modules</code>.</p>
@@ -218,6 +218,6 @@ PATH=/opt/julia/bin:$PATH</code></pre>
   <script>hljs.highlightAll();</script>
   <script src="../siteinfo.js"></script>
   <script src="../../versions.js"></script>
-  <script src="../assets/materialdocs.js?v=832455c3"></script>
+  <script src="../assets/materialdocs.js?v=7919f468"></script>
 </body>
 </html>
