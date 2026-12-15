@@ -48,6 +48,57 @@ The sysimage's own bytes differ between builds, so compare this file instead to 
 two sysimages were built from the same inputs; `--output_groups=inputs` builds it alone. See
 [the inputs file](contract.md#The-inputs-file).
 
+### A sysimage in two steps
+
+A sysimage rebuilds whenever any file it bakes changes, and the project's own packages change
+far more often than its registered dependencies. `deps_of` bakes only the dependencies, and
+`base` builds the project's packages on top of them:
+
+```python
+julia_sysimage(
+    name = "app_deps",
+    depot = "@my_depot",
+    deps_of = ["MyApp"],
+)
+
+julia_sysimage(
+    name = "app_sysimage",
+    depot = "@my_depot",
+    srcs = glob(["src/**"]),
+    packages = ["MyApp"],
+    base = ":app_deps",
+)
+```
+
+`deps_of` bakes every package in the closure of the named packages in the Manifest except path
+packages (workspace members and other `path` entries), the standard library, and any registered
+package that depends on a path package. A name may be the project's own package, which is not in
+its Manifest; its dependencies are then its `[deps]`. The build reads only the project's
+`Project.toml`, Manifest and preferences, so give it no `srcs` of the path packages: with them,
+an edit to one rebuilds the dependencies too.
+
+The base must come from the same depot and have the same `cpu_target`; the rule fails at
+analysis otherwise. `app_sysimage.so` is still one complete sysimage, and its inputs file
+records the base's, so two sysimages on different bases never share one. Julia still generates
+machine code for the whole image, the base's packages included, so the base saves the time to
+precompile, load and infer those packages but not their code generation. On a project with
+about 160 registered dependencies and 16 path packages, that took a sysimage build after an
+edit to a path package from about 450 s to about 250 s.
+
+### Threads
+
+```python
+    threads = 16,
+```
+
+sets `JULIA_IMAGE_THREADS`, the number of threads Julia generates the sysimage's machine code
+with, and reserves as many CPUs with Bazel's scheduler, so parallel builds do not oversubscribe
+the host. It takes 2, 4, 8, 16, 32 or 64. Unset, Julia uses half the host's logical cores while
+Bazel reserves 2, so on a large host the default is already highly parallel and a small
+`threads` makes the build slower; set it to bound what one build takes from a shared host, or to
+let Bazel run several builds side by side without oversubscribing it. It does not change what
+the sysimage holds, so the inputs file does not record it.
+
 ## A depot layer for an image
 
 ```python
