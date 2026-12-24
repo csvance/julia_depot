@@ -4,6 +4,12 @@ Each release has a section here, written before it is tagged. The section for a 
 becomes its GitHub release notes and the body of its Bazel Central Registry pull request;
 see `.github/workflows/release_notes.sh` and `bcr_notes.sh`.
 
+## 0.3.1
+
+### New
+
+- `julia.dist` knows the checksums for Julia 1.13.5, so `sha256` can be omitted.
+
 ## 0.3.0
 
 A sysimage can be built in two steps, so that editing a project's own packages no longer
