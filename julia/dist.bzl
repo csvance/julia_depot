@@ -65,6 +65,10 @@ _KNOWN_SHA256 = {
         "linux-aarch64": "eba63bd364782ad96fe27444ca9ae2b04f5d09d0fb81dd750404c5176929a21d",
         "linux-x86_64": "3e43b510e4174d2cf711d181eeb6980f87116224eac9d8c9a0ec21d6ec8acad1",
     },
+    "1.13.6": {
+        "linux-aarch64": "f440d9e04dfce9d2126e0332009d91ea9ac7f079b8712b022a2e07b0cdb28e94",
+        "linux-x86_64": "5c923112d17f34613af246c216112d613d57d089a0bf7d36675b2b0af18b794d",
+    },
 }
 
 DEFAULT_URL = "https://julialang-s3.julialang.org/bin/linux/{arch_dir}/{minor}/julia-{version}-{platform}.tar.gz"
